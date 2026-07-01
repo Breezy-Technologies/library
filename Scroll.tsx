@@ -151,22 +151,37 @@ export const SmoothScrollStyle = (config: LenisOptions) => {
 		window.lenisInstance = lenis
 		if (!lenis) return
 
-		let needsRefresh = false
 		let isMounted = true
+		let resizeTimer: ReturnType<typeof setTimeout> | null = null
+		let pollId: number | null = null
+
+		// Refresh ScrollTrigger once resizing settles, waiting for any in-flight
+		// scroll to stop first (refreshing mid-scroll would compute trigger
+		// positions against a moving target). Debounced (200ms) rather than the
+		// previous permanent per-frame poll: that poll re-armed on every single
+		// "resize" event, so during a continuous window drag it called
+		// ScrollTrigger.refresh() — which does a full-page layout/style
+		// invalidation (GSAP's _refresh100vh pass) — on nearly every animation
+		// frame for the whole duration of the drag. On DOM-heavy pages (e.g.
+		// comps, with its live map + many photo cards) that single call alone
+		// can exceed a 16ms frame budget, which is what made resizing feel like
+		// it was "slowly catching up" instead of scaling smoothly.
+		const doRefresh = () => {
+			if (!isMounted) return
+			if (lenis.velocity !== 0) {
+				pollId = requestAnimationFrame(doRefresh)
+				return
+			}
+			ScrollTrigger.refresh()
+		}
 
 		const onResize = () => {
-			needsRefresh = true
+			if (resizeTimer != null) clearTimeout(resizeTimer)
+			resizeTimer = setTimeout(() => {
+				resizeTimer = null
+				doRefresh()
+			}, 200)
 		}
-
-		const check = () => {
-			if (!isMounted) return
-			if (needsRefresh && lenis.velocity === 0) {
-				needsRefresh = false
-				ScrollTrigger.refresh()
-			}
-			requestAnimationFrame(check)
-		}
-		requestAnimationFrame(check)
 
 		const onChange = () => {
 			const unlockers = locks.find(
@@ -186,6 +201,8 @@ export const SmoothScrollStyle = (config: LenisOptions) => {
 
 		return () => {
 			isMounted = false
+			if (resizeTimer != null) clearTimeout(resizeTimer)
+			if (pollId != null) cancelAnimationFrame(pollId)
 			locksChange.removeEventListener("change", onChange)
 			window.removeEventListener("resize", onResize)
 		}
